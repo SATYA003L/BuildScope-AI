@@ -27,22 +27,6 @@ def test_cloud_gate(monkeypatch):
     assert "private_workspace" not in app.session_state
 
 
-def test_cloud_budget(monkeypatch):
-    import dashboard
-    import pytest
-    monkeypatch.setattr(dashboard, "cloud_budget", lambda: budget)
-    budget = (dashboard.threading.Lock(), [])
-    monkeypatch.setattr(dashboard.Provider, "_chat", lambda self: "ok")
-    model = dashboard.CloudProvider(dashboard.Settings())
-    for _ in range(5):
-        assert model._chat() == "ok"
-    with pytest.raises(dashboard.ModelError):
-        model._chat()
-    budget[1][:] = [dashboard.time.monotonic()-90]*40
-    with pytest.raises(dashboard.ModelError):
-        model._chat()
-
-
 def test_visitor_workspace(monkeypatch):
     path = Path(__file__).parents[1] / "public_demo.py"
     monkeypatch.setenv("BUILDSCOPE_PUBLIC_AI","1")
@@ -56,25 +40,48 @@ def test_visitor_workspace(monkeypatch):
     assert not app.exception and app.get("file_uploader")
     assert not any(t.label == "Workspace password" for t in app.text_input)
     state = app.session_state["private_workspace"]
-    assert state["cfg"].max_documents == 2 and state["cfg"].max_upload_bytes == 5*1024**2
+    assert state["cfg"].max_documents == 3 and state["cfg"].max_upload_bytes == 10*1024**2
     next(b for b in app.button if b.label=="Load sample footing and rates").click().run()
     assert not app.exception and len(state["db"].documents()) == 2
     assert state["provider"].requests_used == 0
     assert next(b for b in app.button if b.label=="Generate estimate").disabled
 
 
-def test_visitor_call_limit(monkeypatch):
-    import dashboard
+def test_cloud_budget(monkeypatch):
+    import dashboard as d
     import pytest
-    monkeypatch.setenv("BUILDSCOPE_PUBLIC_AI","1")
-    budget = (dashboard.threading.Lock(), [])
-    monkeypatch.setattr(dashboard, "cloud_budget", lambda: budget)
-    monkeypatch.setattr(dashboard.Provider, "_chat", lambda self: "ok")
-    model = dashboard.CloudProvider(dashboard.Settings(provider="openai_compatible"))
-    for _ in range(5):
-        assert model._chat()=="ok"
-    budget[1].clear()
-    assert not model.enabled
-    with pytest.raises(dashboard.ModelError):
-        model._chat()
-    assert dashboard.CloudProvider(model.config).enabled
+    from types import SimpleNamespace
+    monkeypatch.setenv("BUILDSCOPE_PUBLIC_AI", "1")
+    budget = (d.threading.Lock(), {})
+    monkeypatch.setattr(d, "cloud_budget", lambda: budget)
+    monkeypatch.setattr(d.Provider, "_chat", lambda *args: "ok")
+    ai = d.CloudProvider(d.Settings(provider="openai_compatible"))
+    other = d.CloudProvider(ai.config)
+    for _ in range(10):
+        assert ai._chat("", "", "text") == "ok"
+    with pytest.raises(d.ModelError):
+        other._chat("", "", "text")
+    assert other._chat("", "", "vision") == "ok"
+    budget[1]["text"]["calls"] = [d.time.monotonic()-61]*10
+    assert ai._chat("", "", "text") == "ok"
+    ai._response_received("text", SimpleNamespace(status_code=429, headers={"retry-after":"12"}))
+    with pytest.raises(d.ModelError):
+        other._chat("", "", "text")
+    assert other._chat("", "", "vision") == "ok"
+
+
+def test_session_cache(monkeypatch):
+    import dashboard as d
+    from buildscope.models import AnswerDraft
+    calls = []
+    def fake(*args):
+        calls.append(1)
+        return AnswerDraft()
+    monkeypatch.setattr(d.Provider, "structured", fake)
+    ai = d.CloudProvider(d.Settings())
+    for _ in range(2):
+        ai.structured("sys", "question", AnswerDraft)
+    assert len(calls) == 1 and ai.cache_hits == 1
+    ai.structured("sys", "different", AnswerDraft)
+    d.CloudProvider(ai.config).structured("sys", "question", AnswerDraft)
+    assert len(calls) == 3

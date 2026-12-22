@@ -24,6 +24,9 @@ class Provider:
     def enabled(self):
         return self.config.provider != "demo"
 
+    def _response_received(self, model, response):
+        """Optional rate-limit hook for cloud deployments."""
+
     def _chat(self, system, user, model, schema=None, image=None):
         if not self.enabled:
             raise ModelError("Demo mode does not call a model.")
@@ -56,6 +59,7 @@ class Provider:
                         messages[0]["content"] += "\nReturn JSON matching this schema: " + json.dumps(schema)
                         body["response_format"] = {"type":"json_object"}
                     r = client.post(base + "/chat/completions", json=body, headers=headers)
+                    self._response_received(model, r)
                     r.raise_for_status()
                     result = r.json()["choices"][0]["message"]["content"]
                 if not isinstance(result,str) or not result.strip():

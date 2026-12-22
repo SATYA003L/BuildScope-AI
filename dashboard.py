@@ -1,6 +1,9 @@
 """BuildScope AI: Python-only Streamlit workspace, no custom HTML/CSS/JS."""
 import os
 import hmac
+import hashlib
+import math
+from copy import deepcopy
 import threading
 import time
 import json
@@ -32,8 +35,8 @@ st.set_page_config(page_title="BuildScope AI | Quantity takeoff",page_icon="📐
 
 @st.cache_resource
 def cloud_budget():
-    # Share only request timestamps across sessions, never documents or keys.
-    return threading.Lock(), []
+    # Per model, per process. No document data or credentials are shared.
+    return threading.Lock(), {}
 
 
 def visitor_mode():
@@ -41,24 +44,52 @@ def visitor_mode():
 
 
 class CloudProvider(Provider):
-    requests_used = 0
+    def __init__(self, config):
+        super().__init__(config)
+        self.requests_used = 0
+        self.cache_hits = 0
+        self._answers = {}
 
-    @property
-    def enabled(self):
-        return super().enabled and (not visitor_mode() or self.requests_used < 5)
+    def structured(self, system, user, schema):
+        # Only reuse validated responses for identical prompts in this workspace.
+        payload = json.dumps([self.config.text_model, system, user, schema.model_json_schema()], sort_keys=True)
+        key = hashlib.sha256(payload.encode()).digest()
+        if key in self._answers:
+            self.cache_hits += 1
+            return deepcopy(self._answers[key])
+        result = super().structured(system, user, schema)
+        if len(self._answers) >= 24:
+            self._answers.pop(next(iter(self._answers)))
+        self._answers[key] = deepcopy(result)
+        return result
 
-    def _chat(self, *args, **kwargs):
-        lock, calls = cloud_budget()
+    def _response_received(self, model, response):
+        if response.status_code != 429:
+            return
+        try:
+            delay = float(response.headers.get("retry-after", "60"))
+            if not math.isfinite(delay) or delay < 0:
+                delay = 60
+        except ValueError:
+            delay = 60
+        lock, models = cloud_budget()
         with lock:
-            if visitor_mode() and self.requests_used >= 5:
-                raise ModelError("Session limit reached. Local tools remain available.")
+            bucket = models[model]
+            bucket["until"] = max(bucket["until"], time.monotonic() + delay)
+
+    def _chat(self, system, user, model, schema=None, image=None):
+        lock, models = cloud_budget()
+        with lock:
             now = time.monotonic()
-            calls[:] = [t for t in calls if now - t < 86400]
-            if len(calls) >= 40 or sum(now - t < 60 for t in calls) >= 5:
-                raise ModelError("Workspace request budget reached. Try later or use Sample project.")
+            bucket = models.setdefault(model, {"calls": [], "until": 0})
+            calls = bucket["calls"]
+            calls[:] = [t for t in calls if now - t < 60]
+            until = max(bucket["until"], calls[0]+60 if len(calls)>=10 else 0)
+            if until > now:
+                raise ModelError(f"Groq is paused for this model. Try again in {math.ceil(until-now)} seconds or use Sample project.")
             calls.append(now)
             self.requests_used += 1
-        return super()._chat(*args, **kwargs)
+        return super()._chat(system, user, model, schema, image)
 
 
 def new_workspace(private, cloud=False):
@@ -73,7 +104,7 @@ def new_workspace(private, cloud=False):
                     vision_mode="auto", max_upload_bytes=6*1024**2, max_pages=15,
                     max_documents=4, max_vision_pages=2, max_chunks=1000, request_timeout=30)
         if visitor_mode():
-            cfg=replace(cfg, max_upload_bytes=5*1024**2, max_pages=5, max_documents=2)
+            cfg=replace(cfg, max_upload_bytes=10*1024**2, max_pages=15, max_documents=3, max_vision_pages=3)
         model=CloudProvider(cfg)
     else:
         model=Provider(cfg)
@@ -245,15 +276,15 @@ def main(public=False):
     state=get_workspace(private, cloud=public)
     if public and private:
         if visitor:
-            st.caption("Use public examples only. Up to 2 documents, 5 MB and 5 pages each. Vision covers up to 2 pages per file.")
+            st.caption("Use public examples only. Up to 3 documents, 10 MB and 15 pages each. Vision covers up to 3 pages per file.")
             usage = st.sidebar.empty()
             def show_usage():
-                remaining = max(0, 5-state["provider"].requests_used)
-                usage.caption(f"{remaining} of 5 Groq calls left this session. A task may use multiple calls." if remaining else "Groq session limit reached. Local tools remain available.")
+                ai = state["provider"]
+                usage.caption(f"Session · {ai.requests_used} Groq attempts · {ai.cache_hits} cached responses. A task may use multiple calls.")
             show_usage()
         else:
             st.caption("Groq AI workspace · 4 documents · 6 MB and 15 pages per file · up to 2 vision pages per file. Use non-sensitive examples only.")
-        st.sidebar.caption("Groq · GPT-OSS 20B and Qwen vision · 5 requests/minute, 40/day per running instance")
+        st.sidebar.caption("Groq · GPT-OSS 20B and Qwen vision · Up to 10 requests/minute per model. Shared Groq quotas apply.")
     db,cfg,provider,retriever=(state[k] for k in ("db","cfg","provider","retriever"))
     est=Estimates(db)
     st.sidebar.caption(f"Provider: {cfg.provider} · Retrieval: {cfg.embedder}")
@@ -271,14 +302,14 @@ def main(public=False):
                 for filename in ("drawing_detail.pdf","rates.pdf"):
                     ingest((SAMPLES/filename).read_bytes(), filename, db, offline.config, offline)
                 st.rerun()
-        excess = visitor and (len(uploads or []) > 2 or any(f.size > cfg.max_upload_bytes for f in uploads or []))
+        excess = visitor and (len(uploads or []) > cfg.max_documents or any(f.size > cfg.max_upload_bytes for f in uploads or []))
         if excess:
-            st.error("Select at most two files up to 5 MB each.")
+            st.error("Select at most three files up to 10 MB each.")
         if st.button("Process uploaded documents",disabled=not uploads or not consent or excess):
             for upload in uploads:
                 try:
                     if visitor and len(db.documents()) >= cfg.max_documents:
-                        st.info("Two documents already loaded. Use the selected sources.")
+                        st.info("Three documents already loaded. Use the selected sources.")
                         break
                     with st.spinner(f"Processing {upload.name}"):
                         result=ingest(upload.getvalue(),upload.name,db,cfg,provider)
