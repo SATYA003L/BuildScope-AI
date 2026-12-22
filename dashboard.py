@@ -1,6 +1,8 @@
 """BuildScope AI: Python-only Streamlit workspace, no custom HTML/CSS/JS."""
 import os
 import hmac
+import threading
+import time
 import json
 import tempfile
 from pathlib import Path
@@ -10,7 +12,7 @@ import streamlit as st
 
 from buildscope.config import Settings
 from buildscope.storage import Store, Conflict
-from buildscope.providers import Provider
+from buildscope.providers import Provider, ModelError
 from buildscope.ingestion import ingest
 from buildscope.retrieval import Retriever
 from buildscope.takeoff import build_estimate, TakeoffReview
@@ -27,12 +29,39 @@ from buildscope.exports import estimate_csv, boq_csv, totals
 SAMPLES=Path(__file__).resolve().parent/"buildscope"/"static"
 st.set_page_config(page_title="BuildScope AI | Quantity takeoff",page_icon="📐",layout="wide")
 
-def new_workspace(private):
+
+@st.cache_resource
+def cloud_budget():
+    # Share only request timestamps across sessions, never documents or keys.
+    return threading.Lock(), []
+
+
+class CloudProvider(Provider):
+    def _chat(self, *args, **kwargs):
+        lock, calls = cloud_budget()
+        with lock:
+            now = time.monotonic()
+            calls[:] = [t for t in calls if now - t < 86400]
+            if len(calls) >= 40 or sum(now - t < 60 for t in calls) >= 5:
+                raise ModelError("Workspace request budget reached. Try later or use Sample project.")
+            calls.append(now)
+        return super()._chat(*args, **kwargs)
+
+
+def new_workspace(private, cloud=False):
     temp=tempfile.TemporaryDirectory(prefix="buildscope-")
     cfg=Settings(max_upload_bytes=25*1024**2,max_pages=100,max_documents=10,max_chunks=5000,max_vision_pages=12)
     if not private: cfg=replace(cfg,provider="demo",embedder="hash",vision_mode="off",ocr_enabled=False)
     db=Store(Path(temp.name))
-    model=Provider(cfg)
+    if cloud and private:
+        cfg=replace(cfg, provider="openai_compatible", base_url="https://api.groq.com/openai/v1",
+                    api_key=os.environ["BUILDSCOPE_GROQ_KEY"], text_model="openai/gpt-oss-20b",
+                    vision_model="qwen/qwen3.8-27b", embedder="hash", ocr_enabled=False,
+                    vision_mode="auto", max_upload_bytes=6*1024**2, max_pages=15,
+                    max_documents=4, max_vision_pages=2, max_chunks=1000, request_timeout=30)
+        model=CloudProvider(cfg)
+    else:
+        model=Provider(cfg)
     state={"temp":temp,"db":db,"cfg":cfg,"provider":model,"retriever":Retriever(cfg),"ids":[],"last":None}
     if not private:
         for name in ("drawing.pdf","rates.pdf","tender.pdf","drawing_detail.pdf"):
@@ -40,9 +69,9 @@ def new_workspace(private):
             ingest(path.read_bytes(),name,db,cfg,model)
     return state
 
-def get_workspace(private):
+def get_workspace(private, cloud=False):
     name="private_workspace" if private else "demo_workspace"
-    if name not in st.session_state: st.session_state[name]=new_workspace(private)
+    if name not in st.session_state: st.session_state[name]=new_workspace(private, cloud)
     return st.session_state[name]
 
 def show_evidence(citations,db):
@@ -175,9 +204,15 @@ def display_money(values):
 def main(public=False):
     st.title("BuildScope AI")
     st.caption("Construction documents → measured quantities → reviewed estimate")
-    private=False if public else st.sidebar.radio("Workspace",["Sample project","Private workspace"])=="Private workspace"
     password=os.getenv("BUILDSCOPE_PASSWORD","")
-    if private and (password or os.getenv("RENDER")):
+    if public:
+        # Fail closed on missing secrets. Leave the default sample fully offline.
+        key=os.getenv("BUILDSCOPE_GROQ_KEY","")
+        ready=len(password.strip()) >= 16 and key.startswith("gsk_") and len(key)>20
+        private=ready and st.sidebar.radio("Workspace", ["Sample project", "AI workspace"])=="AI workspace"
+    else:
+        private=st.sidebar.radio("Workspace",["Sample project","Private workspace"])=="Private workspace"
+    if private and (public or password or os.getenv("RENDER")):
         if not password:
             st.warning("Private uploads are disabled until the owner sets BUILDSCOPE_PASSWORD.");st.stop()
         if not st.session_state.get("authenticated"):
@@ -191,7 +226,10 @@ def main(public=False):
             st.session_state.authenticated=False
             st.session_state.pop("private_workspace",None)
             st.rerun()
-    state=get_workspace(private)
+    state=get_workspace(private, cloud=public)
+    if public and private:
+        st.caption("Groq AI workspace · 4 documents · 6 MB and 15 pages per file · up to 2 vision pages per file. Use non-sensitive examples only.")
+        st.sidebar.caption("Groq · GPT-OSS 20B and Qwen vision · 5 requests/minute, 40/day per running instance")
     db,cfg,provider,retriever=(state[k] for k in ("db","cfg","provider","retriever"))
     est=Estimates(db)
     st.sidebar.caption(f"Provider: {cfg.provider} · Retrieval: {cfg.embedder}")
@@ -202,7 +240,7 @@ def main(public=False):
             st.sidebar.download_button(f"Download {file}",(SAMPLES/file).read_bytes(),file_name=file,key="sample_"+file)
     if private:
         uploads=st.file_uploader("Upload drawings, specifications and rate schedules",type=["pdf","png","jpeg","jpg"],accept_multiple_files=True)
-        consent=not provider.enabled or st.checkbox("Allow selected document text and page images to be sent to the configured model provider.")
+        consent=not provider.enabled or st.checkbox("Allow selected document text and page images to be sent to Groq." if public else "Allow selected document text and page images to be sent to the configured model provider.")
         if st.button("Process uploaded documents",disabled=not uploads or not consent):
             for upload in uploads:
                 try:
@@ -367,3 +405,4 @@ def main(public=False):
                     if ch.page==page:st.text(f"{ch.source} | {ch.text}")
 
 if __name__=="__main__":main()
+
