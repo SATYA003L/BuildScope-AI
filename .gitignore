@@ -1,0 +1,79 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# BuildScope local workspace
+.buildscope/
+uploads/
+private_documents/
+local_data/
+
+# Database files
+*.sqlite
+*.sqlite3
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+
+# Backup and temporary files
+*.bak
+*.backup
+*.old
+*.tmp
+*.temp
+*.orig
+*~
+backup/
+backups/
+BuildScope-backup-*/
+*.zip
+*.7z
+*.rar
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+.mypy_cache/
+.ruff_cache/
+
+# Python packaging
+build/
+dist/
+*.egg-info/
+*.egg
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Local model caches
+model_cache/
+.huggingface/

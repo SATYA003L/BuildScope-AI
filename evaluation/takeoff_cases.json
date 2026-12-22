@@ -1,0 +1,4 @@
+[
+  {"name":"dimension schedule + rates","files":["drawing.pdf","rates.pdf"],"expected":{"E01":{"quantity":"6","unit":"m3","amount":"2100"},"C01":{"quantity":"1.404","unit":"m3","amount":"7020"},"M01":{"quantity":"2.76","unit":"m3","amount":"16560"},"P01":{"quantity":"24","unit":"m2","amount":"4320"}}},
+  {"name":"annotated footing + rates","files":["drawing_detail.pdf","rates.pdf"],"expected":{"F03":{"quantity":"0.702","unit":"m3","amount":"3510"}}}
+]
