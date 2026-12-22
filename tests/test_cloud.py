@@ -85,3 +85,29 @@ def test_session_cache(monkeypatch):
     ai.structured("sys", "different", AnswerDraft)
     d.CloudProvider(ai.config).structured("sys", "question", AnswerDraft)
     assert len(calls) == 3
+
+
+def test_samples_only_and_clear(monkeypatch):
+    monkeypatch.setenv("BUILDSCOPE_PUBLIC_AI","1")
+    monkeypatch.setenv("BUILDSCOPE_SAMPLES_ONLY","1")
+    monkeypatch.setenv("BUILDSCOPE_GROQ_KEY","gsk_"+"x"*32)
+    path=Path(__file__).parents[1]/"public_demo.py"
+    def visit():
+        app=AppTest.from_file(str(path),default_timeout=60).run()
+        app.sidebar.radio[0].set_value("AI workspace").run()
+        assert not app.exception and not app.get("file_uploader")
+        return app
+    a,b=visit(),visit()
+    state=a.session_state["private_workspace"]
+    second=b.session_state["private_workspace"]
+    root=Path(state["temp"].name)
+    assert root!=Path(second["temp"].name)
+    next(x for x in a.button if x.label=="Load sample footing and rates").click().run()
+    assert len(state["db"].documents())==2 and not second["db"].documents()
+    assert state["provider"].requests_used==0
+    for x in a.button:
+        if x.label in ("Find cited answer","Run read-only agent","Generate estimate","Extract stated BOQ"):
+            assert x.disabled
+    next(x for x in a.sidebar.button if x.label=="Clear AI workspace").click().run()
+    assert not a.exception and not root.exists()
+    assert Path(second["temp"].name).exists()

@@ -273,10 +273,22 @@ def main(public=False):
             st.session_state.authenticated=False
             st.session_state.pop("private_workspace",None)
             st.rerun()
+    samples_only = visitor and os.getenv("BUILDSCOPE_SAMPLES_ONLY") == "1"
+    if public and private:
+        if st.sidebar.button("Clear AI workspace"):
+            old = st.session_state.pop("private_workspace", None)
+            if old:
+                old["temp"].cleanup()
+            st.session_state.clear()
+            st.rerun()
+        st.info("This demo uses temporary server storage. Use public, non-sensitive examples only. "
+                "Questions, selected excerpts and page images may go to Groq if you opt in. "
+                "Use a demo alias for review. Clearing removes the app workspace, not provider logs or downloaded copies.")
+        st.markdown("[Groq data handling](https://console.groq.com/docs/your-data)")
     state=get_workspace(private, cloud=public)
     if public and private:
         if visitor:
-            st.caption("Use public examples only. Up to 3 documents, 10 MB and 15 pages each. Vision covers up to 3 pages per file.")
+            st.caption("Only bundled samples are enabled." if samples_only else "Use public examples only. Up to 3 documents, 10 MB and 15 pages each. Vision covers up to 3 pages per file.")
             usage = st.sidebar.empty()
             def show_usage():
                 ai = state["provider"]
@@ -294,8 +306,10 @@ def main(public=False):
         for file in ("drawing.pdf","drawing_detail.pdf","rates.pdf","tender.pdf","drawing_scan.png","drawing_detail_scan.png"):
             st.sidebar.download_button(f"Download {file}",(SAMPLES/file).read_bytes(),file_name=file,key="sample_"+file)
     if private:
-        uploads=st.file_uploader("Upload drawings, specifications and rate schedules",type=["pdf","png","jpeg","jpg"],accept_multiple_files=True)
-        consent=not provider.enabled or st.checkbox("Allow selected document text and page images to be sent to Groq." if public else "Allow selected document text and page images to be sent to the configured model provider.")
+        if public and not samples_only:
+            st.caption("Selecting files uploads them to the hosted app before processing. Do not upload client plans, personal data or secrets.")
+        uploads=[] if samples_only else st.file_uploader("Upload drawings, specifications and rate schedules",type=["pdf","png","jpeg","jpg"],accept_multiple_files=True)
+        consent=not provider.enabled or st.checkbox("Allow my questions, selected document text and page images to be sent to Groq." if public else "Allow selected document text and page images to be sent to the configured model provider.")
         if visitor and not db.documents():
             if st.button("Load sample footing and rates"):
                 offline = Provider(replace(cfg, provider="demo", vision_mode="off"))
@@ -305,7 +319,7 @@ def main(public=False):
         excess = visitor and (len(uploads or []) > cfg.max_documents or any(f.size > cfg.max_upload_bytes for f in uploads or []))
         if excess:
             st.error("Select at most three files up to 10 MB each.")
-        if st.button("Process uploaded documents",disabled=not uploads or not consent or excess):
+        if not samples_only and st.button("Process uploaded documents",disabled=not uploads or not consent or excess):
             for upload in uploads:
                 try:
                     if visitor and len(db.documents()) >= cfg.max_documents:
@@ -328,7 +342,7 @@ def main(public=False):
     documents=db.documents()
     names={x["id"]:x["name"] for x in documents}
     if not documents:
-        st.info("Upload at least one document to begin.");return
+        st.info("Load the sample to begin." if samples_only else "Upload at least one document to begin.");return
     detail=False
     if not private:
         detail=st.sidebar.radio("Drawing set",["Footing detail","Residential extension"],index=0 if public else 1)=="Footing detail"
@@ -416,6 +430,10 @@ def main(public=False):
                 else:
                     result=resolve(result,state.get("id_choices",{}))
                     st.subheader("Draft estimate")
+                    priced = [{"payload": row} for row in result["rows"]
+                              if not any(flag.startswith("BLOCK:") for flag in row["flags"])]
+                    st.metric("Draft priced subtotal", display_money(totals(priced, approved_only=False)))
+                    st.caption("Excludes blocked and unpriced rows. Review before approval.")
                     if any(r.get("id_check") for r in result["rows"]): st.info("Send to review and confirm the element ID in Quantity takeoff.")
                     st.dataframe([{k.title():v for k,v in r.items() if k in {"element","work","quantity","unit","amount","currency"}} for r in result["rows"]],hide_index=True)
                     if any(f.startswith("BLOCK:") for r in result["rows"] for f in r["flags"]):

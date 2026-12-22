@@ -1,11 +1,15 @@
 # BuildScope AI
 
+[Open the live application](https://buildscope-ai.streamlit.app/)
+
+Try **Sample project → Footing detail → Generate estimate** for a 0.702 m³ footing priced at INR 3,510. For live inference, select **AI workspace**, load the sample footing and rates, and consent to sending the selected evidence to Groq.
+
 ### Multimodal Construction Document Intelligence & Estimation Agent
 
 ![Python](https://img.shields.io/badge/Python-3.12-blue)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688)
 ![Streamlit](https://img.shields.io/badge/Streamlit-Dashboard-FF4B4B)
-![Tests](https://img.shields.io/badge/Local_Tests-56_Passed-brightgreen)
+![Tests](https://img.shields.io/badge/Local_Tests-61_Passed-brightgreen)
 ![CI](https://github.com/SATYA003L/BuildScope-AI/actions/workflows/test.yml/badge.svg)
 
 BuildScope AI is a Python-based construction document intelligence
@@ -100,25 +104,28 @@ flowchart TD
 
 ## Application Modes
 
-| Capability | Public Demo | Full Application |
-|---|---|---|
-| Synthetic documents | Yes | Yes |
-| Document Q&A | Yes | Yes |
-| Quantity takeoff | Yes | Yes |
-| Cost estimation | Yes | Yes |
-| Human review | Yes | Yes |
-| Read-only agent | Rules-based | Model-assisted or rules-based |
-| Custom uploads | No | Yes |
-| Tesseract OCR | No | Optional |
-| Vision inference | No | Optional |
-| Semantic embeddings | No | Optional |
-| External API key | No | Provider-dependent |
+| Capability | Sample project | Public AI workspace | Local private workspace |
+|---|---|---|---|
+| Documents | Bundled samples | Samples or uploads | Uploads |
+| Retrieval | BM25 + feature hashing | BM25 + feature hashing | Optional MiniLM + BM25 |
+| Agent planning | Rules | Groq or local rules | Configurable |
+| Image processing | Preloaded examples | Qwen vision | Optional OCR and vision |
 
-The public demo uses bundled synthetic documents, local retrieval
-and deterministic calculation tools.
+Use only non-sensitive examples online. Selected evidence can be sent to Groq with consent. Public uploads support three files of up to 10 MB and 15 pages each, with vision limited to three pages per file. Multiple visitors share inference limits. Export work before ending a session.
 
-The full application supports configurable external inference,
-local OCR and semantic retrieval.
+## Live verification
+
+Three independent synthetic inputs tested two trades, separate pricing and a scanned schedule. These are individual checks, not a real-world accuracy benchmark.
+
+| Check | Observed result |
+|---|---|
+| F17 concrete, two 2 × 1.5 × 0.4 m footings | 2.4 m³ at INR 6,250/m³ = INR 15,000 |
+| E08 excavation from a PNG | 3 m³ at INR 250/m³ = INR 750 |
+| Quantity takeoff | INR 15,750 draft subtotal |
+| Read-only agent | Returned both correctly priced rows |
+| Inspection lead | Priya Rao, North.pdf page 1 |
+| Missing F99 | Declined to supply a measurement |
+| Repeat question | One cache hit without another model request |
 
 ## AI Agent Workflow
 
@@ -334,10 +341,10 @@ python -m pytest -q
 
 | Metric | Result |
 |---|---:|
-| Automated tests | 56 |
-| Passed | 56 |
+| Automated tests | 61 |
+| Passed | 61 |
 | Failed | 0 |
-| Execution time | 10.13 seconds |
+
 
 The test suite covers document processing, retrieval, citation
 verification, BOQ presentation, estimation, element identification,
@@ -402,9 +409,11 @@ The public demo is designed for Streamlit Community Cloud.
 | Python | 3.12 |
 | API secrets | None required |
 
-The public application uses synthetic documents and temporary
-session storage. Private document processing is reserved for
-the separately configured full application.
+For optional public AI access, add BUILDSCOPE_GROQ_KEY and set BUILDSCOPE_PUBLIC_AI to "1" in Streamlit Secrets. Keep credentials out of source control. Sample mode works without secrets. Use a free-plan account for a free demo. One visitor can exhaust the shared quota.
+
+### Privacy and access
+
+Public AI mode allows anonymous visitors to use a shared inference quota. Set BUILDSCOPE_SAMPLES_ONLY to "1" alongside public AI mode to disable visitor uploads while retaining the live agent. Clearing the AI workspace resets session data and cleans its temporary directory. This cannot recall documents sent to Groq or downloaded exports. Reviewer names are self-reported. For confidential workloads, require user identity, authorization and tenant isolation before deployment. Do not expose the standalone API without separate access controls.
 
 ## Current Limitations
 
