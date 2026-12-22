@@ -36,15 +36,28 @@ def cloud_budget():
     return threading.Lock(), []
 
 
+def visitor_mode():
+    return os.getenv("BUILDSCOPE_PUBLIC_AI", "0") == "1"
+
+
 class CloudProvider(Provider):
+    requests_used = 0
+
+    @property
+    def enabled(self):
+        return super().enabled and (not visitor_mode() or self.requests_used < 5)
+
     def _chat(self, *args, **kwargs):
         lock, calls = cloud_budget()
         with lock:
+            if visitor_mode() and self.requests_used >= 5:
+                raise ModelError("Session limit reached. Local tools remain available.")
             now = time.monotonic()
             calls[:] = [t for t in calls if now - t < 86400]
             if len(calls) >= 40 or sum(now - t < 60 for t in calls) >= 5:
                 raise ModelError("Workspace request budget reached. Try later or use Sample project.")
             calls.append(now)
+            self.requests_used += 1
         return super()._chat(*args, **kwargs)
 
 
@@ -59,6 +72,8 @@ def new_workspace(private, cloud=False):
                     vision_model="qwen/qwen3.8-27b", embedder="hash", ocr_enabled=False,
                     vision_mode="auto", max_upload_bytes=6*1024**2, max_pages=15,
                     max_documents=4, max_vision_pages=2, max_chunks=1000, request_timeout=30)
+        if visitor_mode():
+            cfg=replace(cfg, max_upload_bytes=5*1024**2, max_pages=5, max_documents=2)
         model=CloudProvider(cfg)
     else:
         model=Provider(cfg)
@@ -205,14 +220,15 @@ def main(public=False):
     st.title("BuildScope AI")
     st.caption("Construction documents → measured quantities → reviewed estimate")
     password=os.getenv("BUILDSCOPE_PASSWORD","")
+    visitor = public and visitor_mode()
     if public:
         # Fail closed on missing secrets. Leave the default sample fully offline.
         key=os.getenv("BUILDSCOPE_GROQ_KEY","")
-        ready=len(password.strip()) >= 16 and key.startswith("gsk_") and len(key)>20
+        ready=(visitor or len(password.strip()) >= 16) and key.startswith("gsk_") and len(key)>20
         private=ready and st.sidebar.radio("Workspace", ["Sample project", "AI workspace"])=="AI workspace"
     else:
         private=st.sidebar.radio("Workspace",["Sample project","Private workspace"])=="Private workspace"
-    if private and (public or password or os.getenv("RENDER")):
+    if private and not visitor and (public or password or os.getenv("RENDER")):
         if not password:
             st.warning("Private uploads are disabled until the owner sets BUILDSCOPE_PASSWORD.");st.stop()
         if not st.session_state.get("authenticated"):
@@ -228,7 +244,15 @@ def main(public=False):
             st.rerun()
     state=get_workspace(private, cloud=public)
     if public and private:
-        st.caption("Groq AI workspace · 4 documents · 6 MB and 15 pages per file · up to 2 vision pages per file. Use non-sensitive examples only.")
+        if visitor:
+            st.caption("Use public examples only. Up to 2 documents, 5 MB and 5 pages each. Vision covers up to 2 pages per file.")
+            usage = st.sidebar.empty()
+            def show_usage():
+                remaining = max(0, 5-state["provider"].requests_used)
+                usage.caption(f"{remaining} of 5 Groq calls left this session. A task may use multiple calls." if remaining else "Groq session limit reached. Local tools remain available.")
+            show_usage()
+        else:
+            st.caption("Groq AI workspace · 4 documents · 6 MB and 15 pages per file · up to 2 vision pages per file. Use non-sensitive examples only.")
         st.sidebar.caption("Groq · GPT-OSS 20B and Qwen vision · 5 requests/minute, 40/day per running instance")
     db,cfg,provider,retriever=(state[k] for k in ("db","cfg","provider","retriever"))
     est=Estimates(db)
@@ -241,9 +265,21 @@ def main(public=False):
     if private:
         uploads=st.file_uploader("Upload drawings, specifications and rate schedules",type=["pdf","png","jpeg","jpg"],accept_multiple_files=True)
         consent=not provider.enabled or st.checkbox("Allow selected document text and page images to be sent to Groq." if public else "Allow selected document text and page images to be sent to the configured model provider.")
-        if st.button("Process uploaded documents",disabled=not uploads or not consent):
+        if visitor and not db.documents():
+            if st.button("Load sample footing and rates"):
+                offline = Provider(replace(cfg, provider="demo", vision_mode="off"))
+                for filename in ("drawing_detail.pdf","rates.pdf"):
+                    ingest((SAMPLES/filename).read_bytes(), filename, db, offline.config, offline)
+                st.rerun()
+        excess = visitor and (len(uploads or []) > 2 or any(f.size > cfg.max_upload_bytes for f in uploads or []))
+        if excess:
+            st.error("Select at most two files up to 5 MB each.")
+        if st.button("Process uploaded documents",disabled=not uploads or not consent or excess):
             for upload in uploads:
                 try:
+                    if visitor and len(db.documents()) >= cfg.max_documents:
+                        st.info("Two documents already loaded. Use the selected sources.")
+                        break
                     with st.spinner(f"Processing {upload.name}"):
                         result=ingest(upload.getvalue(),upload.name,db,cfg,provider)
                     count=result.get("chunk_count","existing")
@@ -319,7 +355,7 @@ def main(public=False):
                             try:
                                 if approve and not confirm:raise ValueError("Confirm source inspection before approving.")
                                 est.review(key,TakeoffReview(action="approve" if approve else "reject",reviewer=who,note=note,expected_version=r["version"]))
-                                webhook(key,"approved" if approve else "rejected",r["version"]+1,private)
+                                webhook(key,"approved" if approve else "rejected",r["version"]+1,private and not public)
                                 st.rerun()
                             except (ValueError,Conflict) as exc:st.error(str(exc))
                     history=est.history(key)
@@ -388,7 +424,7 @@ def main(public=False):
                             if action=="approve" and not compared:raise ValueError("Confirm source inspection.")
                             patch=ReviewPatch(action=action,reviewer=reviewer,note=note,expected_version=r["version"],corrected=BOQDraft.model_validate_json(revised) if action=="revise" else None)
                             saved=db.review(key,patch,lambda item:verify_boq(item,evidence))
-                            webhook(key,saved["status"],saved["version"],private)
+                            webhook(key,saved["status"],saved["version"],private and not public)
                             st.rerun()
                         except (ValueError,Conflict) as exc:st.error(str(exc))
                 with st.expander("Audit history"):st.json(db.audit(key))
@@ -403,6 +439,9 @@ def main(public=False):
                 if img: st.image(str(img))
                 for ch in db.chunks([doc["id"]]):
                     if ch.page==page:st.text(f"{ch.source} | {ch.text}")
+
+    if visitor and private:
+        show_usage()
 
 if __name__=="__main__":main()
 
