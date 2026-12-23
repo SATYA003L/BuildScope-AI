@@ -441,3 +441,7 @@ Public AI mode allows anonymous visitors to use a shared inference quota. Set BU
 
 Built at the intersection of Civil Engineering, Artificial
 Intelligence and Software Engineering.
+
+## Repository guidance
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
